@@ -13,6 +13,7 @@ const ProcessLoadingEventID = 0x0A
 const InferencePausedEventID = 0x0B
 const UpstreamDetectedEventID = 0x0C
 const PeerCatalogChangedEventID = 0x0D
+const ResourceStateChangeEventID = 0x0E
 
 // ProcessStateChangeEvent is emitted whenever a process transitions between
 // lifecycle states. States are carried as strings so this package stays a leaf
@@ -128,3 +129,14 @@ type PeerCatalogChangedEvent struct {
 func (e PeerCatalogChangedEvent) Type() uint32 {
 	return PeerCatalogChangedEventID
 }
+
+// ResourceStateChangeEvent reports ownership lifecycle without exposing env.
+type ResourceStateChangeEvent struct {
+	Model      string `json:"model"`
+	Generation uint64 `json:"generation"`
+	OldState   string `json:"oldState"`
+	NewState   string `json:"newState"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+func (ResourceStateChangeEvent) Type() uint32 { return ResourceStateChangeEventID }
