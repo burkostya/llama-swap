@@ -12,12 +12,15 @@
   import { isDarkMode } from "../stores/theme";
   import { formatPromptTick, promptLogBounds } from "../lib/promptScatter";
 
-  import { activityChartSettings, type ActivityChartPoint, type ActivityMetric } from "../lib/activityScatter";
+  import { activityChartSettings, type ActivityChartPoint, type ActivityMetric, type ColorBy } from "../lib/activityScatter";
 
   Chart.register(ScatterController, PointElement, LinearScale, LogarithmicScale, Tooltip);
 
-  let { points, metric }: { points: ActivityChartPoint[]; metric: ActivityMetric } = $props();
+  let { points, metric, colorBy, colors }: {
+    points: ActivityChartPoint[]; metric: ActivityMetric; colorBy: ColorBy; colors: ReadonlyMap<string, string>;
+  } = $props();
   let settings = $derived(activityChartSettings[metric]);
+  let pointColors = $derived(points.map((point) => colors.get(point[colorBy])!));
   let canvas: HTMLCanvasElement;
   let chart: Chart<"scatter", ActivityChartPoint[]>;
   const nf = new Intl.NumberFormat();
@@ -46,7 +49,10 @@
           filter: (_item, index) => index === 0,
           callbacks: {
             title: (items) => (items[0]?.raw as ActivityChartPoint | undefined)?.model ?? "",
-            label: (item) => (item.raw as ActivityChartPoint).tooltipLines,
+            label: (item) => {
+              const point = item.raw as ActivityChartPoint;
+              return [`Session: ${point.session_id || "No session"}`, ...point.tooltipLines];
+            },
           },
         },
       },
@@ -78,7 +84,7 @@
       data: {
         datasets: [{
           data: [...points],
-          backgroundColor: settings.color,
+          backgroundColor: pointColors,
           pointRadius: 3,
           pointHoverRadius: 5,
           pointHitRadius: 5,
@@ -95,7 +101,7 @@
     const data = points;
     const dark = $isDarkMode;
     chart.data.datasets[0].data = [...data];
-    chart.data.datasets[0].backgroundColor = settings.color;
+    chart.data.datasets[0].backgroundColor = pointColors;
     chart.options = buildOptions(dark, data);
     chart.update("none");
   });

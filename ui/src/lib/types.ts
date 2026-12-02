@@ -221,6 +221,7 @@ export interface HistogramData {
 
 export interface PromptPoint {
   model: string;
+  session_id: string;
   input_tokens: number;
   cache_tokens: number;
   prompt_per_second: number;
@@ -241,12 +242,14 @@ export interface ActivityStatsData {
 
 export interface GenerationPoint {
   model: string;
+  session_id: string;
   input_tokens: number;
   tokens_per_second: number;
 }
 
 export interface DraftPoint {
   model: string;
+  session_id: string;
   input_tokens: number;
   draft_tokens: number;
   draft_acc_tokens: number;

@@ -443,10 +443,12 @@ export async function refreshPeer(peerID: string): Promise<PeerStatus> {
   return await response.json() as PeerStatus;
 }
 
-export async function getActivityStats(model?: string, sessionID?: string): Promise<ActivityStatsData> {
+export async function getActivityStats(model?: string, sessionID?: string, bounds: { start?: string; end?: string } = {}): Promise<ActivityStatsData> {
   const query = new URLSearchParams();
   if (model) query.set("model", model);
   if (sessionID) query.set("session_id", sessionID);
+  if (bounds.start) query.set("start", bounds.start);
+  if (bounds.end) query.set("end", bounds.end);
   const url = query.size > 0 ? `/api/metrics/stats?${query}` : "/api/metrics/stats";
 
   const response = await fetch(apiUrl(url));

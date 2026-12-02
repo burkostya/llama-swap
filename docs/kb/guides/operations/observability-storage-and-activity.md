@@ -4,7 +4,7 @@ summary: Use logs, metrics, captures and the Activity view to diagnose requests 
 category: guides
 tags: [operations, logs, metrics, activity, captures, stdout, http, realtime, websocket]
 config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, store.path, store.persistCaptures, ui.activity.session_id]
-updated: 2026-11-03
+updated: 2026-12-02
 ---
 
 # Observability, storage and Activity
@@ -129,7 +129,7 @@ Click a non-empty Session ID to open all recorded requests and statistics for
 that ID across models. The Activity and stats APIs accept the same exact-match
 filter as `session_id`; for example, `/api/metrics/activity?session_id=chat-42`
 and `/api/metrics/stats?session_id=chat-42`.
-Session statistics count retained matching requests. Overall and model request
+Session statistics count retained matching requests. All-time overall and model request
 totals keep upstream's behavior of retaining the last request ID after pruning.
 
 ```yaml
@@ -142,6 +142,15 @@ Prompt, generation, and draft acceptance charts each offer a persistent choice
 of scatter plot or histogram. Scatter plots use prompt size, including cached
 tokens, on the horizontal axis. Prefill speed measures uncached tokens per
 second. Older stored rows retain their original token accounting.
+
+Use **Color by** to group scatter points by model or session. Select a group
+in the shared legend to hide or show its points across charts. Requests without
+a session header appear under **No session**.
+
+**Period** sets the time window for all charts and the four summary totals.
+Choose **Custom** to enter local start and end times, then select **Apply**.
+The request table has its own filters. The stats API accepts inclusive RFC 3339
+`start` and `end` bounds and counts retained matching requests for that period.
 
 Upgrading from either the earlier fork or upstream preserves Activity rows.
 Migrations 4 and 6 reconcile independently published Activity schemas, adding

@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { PromptPoint } from "./types";
 import { formatPromptTick, preparePromptPoints, promptLogBounds, promptTooltipLines } from "./promptScatter";
 
-const short: PromptPoint = { model: "short", input_tokens: 20, cache_tokens: 35814, prompt_per_second: 30.2 };
-const medium: PromptPoint = { model: "medium", input_tokens: 1000, cache_tokens: 0, prompt_per_second: 300 };
-const long: PromptPoint = { model: "long", input_tokens: 10000, cache_tokens: -1, prompt_per_second: 1000 };
+const short: PromptPoint = { session_id: "", model: "short", input_tokens: 20, cache_tokens: 35814, prompt_per_second: 30.2 };
+const medium: PromptPoint = { session_id: "", model: "medium", input_tokens: 1000, cache_tokens: 0, prompt_per_second: 300 };
+const long: PromptPoint = { session_id: "", model: "long", input_tokens: 10000, cache_tokens: -1, prompt_per_second: 1000 };
 
 describe("prompt scatter", () => {
   it("preserves every observation and its original coordinates", () => {

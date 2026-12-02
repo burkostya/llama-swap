@@ -14,7 +14,6 @@ export const activityChartSettings = {
     tooltip: "Prompt size includes cached tokens. Prefill speed measures processing of uncached tokens.",
     yLabel: "Prefill (t/s)",
     unit: "prompt tokens/sec",
-    color: "rgba(245, 158, 11, 0.6)",
     colorClass: "text-amber-500 dark:text-amber-400",
     empty: "No prompt speed data yet",
   },
@@ -23,7 +22,6 @@ export const activityChartSettings = {
     tooltip: "Generation speed by prompt size. Token counts match the Prompt column.",
     yLabel: "Generation (t/s)",
     unit: "tokens/sec",
-    color: "rgba(59, 130, 246, 0.6)",
     colorClass: "text-blue-500 dark:text-blue-400",
     empty: "No generation speed data yet",
   },
@@ -32,7 +30,6 @@ export const activityChartSettings = {
     tooltip: "Draft acceptance by prompt size: accepted draft tokens divided by proposed draft tokens.",
     yLabel: "Acceptance (%)",
     unit: "acceptance rate (%)",
-    color: "rgba(139, 92, 246, 0.6)",
     colorClass: "text-violet-500 dark:text-violet-400",
     empty: "No draft acceptance data yet",
   },
@@ -40,6 +37,7 @@ export const activityChartSettings = {
 
 export interface ActivityChartPoint {
   model: string;
+  session_id: string;
   x: number;
   y: number;
   tooltipLines: string[];
@@ -55,7 +53,7 @@ function validPrompt(point: { model: string; input_tokens: number }): boolean {
 
 export function preparePromptChartPoints(points: readonly PromptPoint[] | null | undefined): ActivityChartPoint[] {
   return preparePromptPoints(points).map((point) => ({
-    model: point.model, x: point.x, y: point.y, tooltipLines: promptTooltipLines(point),
+    model: point.model, session_id: point.session_id ?? "", x: point.x, y: point.y, tooltipLines: promptTooltipLines(point),
   }));
 }
 
@@ -64,7 +62,7 @@ export function prepareGenerationPoints(points: readonly GenerationPoint[] | nul
   return points.flatMap((point) => {
     if (!validPrompt(point) || !Number.isFinite(point.tokens_per_second) || point.tokens_per_second <= 0) return [];
     return [{
-      model: point.model, x: point.input_tokens, y: point.tokens_per_second,
+      model: point.model, session_id: point.session_id ?? "", x: point.input_tokens, y: point.tokens_per_second,
       tooltipLines: [
         `Prompt: ${number.format(point.input_tokens)} tokens`,
         `Generation: ${decimal.format(point.tokens_per_second)} t/s`,
@@ -80,7 +78,7 @@ export function prepareDraftPoints(points: readonly DraftPoint[] | null | undefi
       !Number.isSafeInteger(point.draft_acc_tokens) || point.draft_acc_tokens < 0) return [];
     const acceptance = 100 * point.draft_acc_tokens / point.draft_tokens;
     return [{
-      model: point.model, x: point.input_tokens, y: acceptance,
+      model: point.model, session_id: point.session_id ?? "", x: point.input_tokens, y: acceptance,
       tooltipLines: [
         `Prompt: ${number.format(point.input_tokens)} tokens`,
         `Drafted: ${number.format(point.draft_tokens)} tokens`,
@@ -89,4 +87,19 @@ export function prepareDraftPoints(points: readonly DraftPoint[] | null | undefi
       ],
     }];
   });
+}
+
+export type ColorBy = "model" | "session_id";
+
+// Derive the hue from the complete ID so filtering, ordering, and live updates
+// all keep the same color. Mix the high bits too for IDs with common prefixes.
+export function groupColor(id: string): string {
+  if (!id) return "#808080";
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  }
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  const hue = (hash >>> 0) % 360;
+  return `hsl(${hue}, 68%, 48%)`;
 }

@@ -1,11 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { params } from "svelte-spa-router";
-  import type { ActivityLogEntry, ActivityStatsData } from "../lib/types";
+  import type { ActivityLogEntry } from "../lib/types";
   import {
     activityRevision,
     getActivity,
-    getActivityStats,
     inflightRequestEntries,
     uiConfig,
   } from "../stores/api";
@@ -30,7 +29,6 @@
   );
 
   let rows = $state<ActivityLogEntry[]>([]);
-  let stats = $state<ActivityStatsData | null>(null);
   let page = $state(1);
   let limit = $state($storedPageSize);
   let sort = $state("id");
@@ -40,11 +38,8 @@
   // svelte-ignore state_referenced_locally
   let filters = $state<ActivityFilters>(normalizeActivityFilters($storedFilters));
   let requestID = 0;
-  let statsRequestID = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRefresh = 0;
-  let lastStatsRefresh = 0;
 
   let sessionInflight = $derived(
     sessionId
@@ -88,29 +83,6 @@
     }
   }
 
-  async function refreshStats() {
-    if (statsRefreshTimer !== null) {
-      clearTimeout(statsRefreshTimer);
-      statsRefreshTimer = null;
-    }
-    lastStatsRefresh = Date.now();
-    const id = ++statsRequestID;
-    const requestedSessionID = sessionId;
-    if (!requestedSessionID) {
-      stats = null;
-      return;
-    }
-    try {
-      const activityStats = await getActivityStats(undefined, requestedSessionID);
-      if (id !== statsRequestID || requestedSessionID !== sessionId) return;
-      stats = activityStats;
-    } catch (error) {
-      if (id === statsRequestID && requestedSessionID === sessionId) {
-        console.error("Failed to refresh session activity stats:", error);
-      }
-    }
-  }
-
   function setPage(nextPage: number) {
     page = nextPage;
   }
@@ -142,30 +114,17 @@
     }, wait);
   }
 
-  function scheduleStatsRefresh() {
-    if (statsRefreshTimer !== null) return;
-    const wait = Math.max(0, 1000 - (Date.now() - lastStatsRefresh));
-    statsRefreshTimer = setTimeout(() => {
-      statsRefreshTimer = null;
-      refreshStats();
-    }, wait);
-  }
-
   // A different route key starts at its first page and clears stale session data.
   $effect(() => {
     sessionId;
     untrack(() => {
       page = 1;
       rows = [];
-      stats = null;
       total = 0;
       totalPages = 0;
       requestID++;
-      statsRequestID++;
       if (refreshTimer !== null) clearTimeout(refreshTimer);
-      if (statsRefreshTimer !== null) clearTimeout(statsRefreshTimer);
       refreshTimer = null;
-      statsRefreshTimer = null;
     });
   });
 
@@ -180,12 +139,6 @@
     untrack(refreshActivity);
   });
 
-  $effect(() => {
-    if ($connectionState !== "connected") return;
-    sessionId;
-    untrack(refreshStats);
-  });
-
   let seenRevision = $activityRevision;
   $effect(() => {
     if ($connectionState !== "connected") return;
@@ -193,7 +146,6 @@
     untrack(() => {
       if (revision === seenRevision) return;
       seenRevision = revision;
-      scheduleStatsRefresh();
       if (page === 1) scheduleRefresh();
     });
   });
@@ -201,9 +153,7 @@
   $effect(() => {
     return () => {
       if (refreshTimer !== null) clearTimeout(refreshTimer);
-      if (statsRefreshTimer !== null) clearTimeout(statsRefreshTimer);
       requestID++;
-      statsRequestID++;
     };
   });
 </script>
@@ -214,7 +164,9 @@
     <p class="mt-2 break-all font-mono text-sm">{sessionId || "-"}</p>
   </Card.Root>
 
-  <ActivityStats {stats} />
+  {#if sessionId}
+    <ActivityStats {sessionId} />
+  {/if}
 
   <ActivityTable
     metrics={rows}

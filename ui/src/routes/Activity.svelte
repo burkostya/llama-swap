@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { ActivityLogEntry, ActivityStatsData } from "../lib/types";
-  import { activityRevision, getActivity, getActivityStats, inflightRequestEntries } from "../stores/api";
+  import type { ActivityLogEntry } from "../lib/types";
+  import { activityRevision, getActivity, inflightRequestEntries } from "../stores/api";
   import { connectionState } from "../stores/theme";
   import { persistentStore } from "../stores/persistent";
   import {
@@ -19,7 +19,6 @@
   );
 
   let rows = $state<ActivityLogEntry[]>([]);
-  let stats = $state<ActivityStatsData | null>(null);
   let page = $state(1);
   let limit = $state($storedPageSize);
   let sort = $state("id");
@@ -40,17 +39,11 @@
     lastRefresh = Date.now();
     const id = ++requestID;
     try {
-      const [activity, activityStats] = await Promise.all([
-        getActivity({ page, limit, sort, order, filters }),
-        // Stats stay unfiltered: the cards describe all recorded activity, not
-        // the current table view.
-        getActivityStats(),
-      ]);
+      const activity = await getActivity({ page, limit, sort, order, filters });
       if (id !== requestID) return;
       rows = activity.data;
       total = activity.total;
       totalPages = activity.total_pages;
-      stats = activityStats;
     } catch (error) {
       console.error("Failed to refresh activity:", error);
     }
@@ -125,7 +118,7 @@
 
 <div class="p-2">
   <div class="mt-4 mb-4">
-    <ActivityStats {stats} />
+    <ActivityStats />
   </div>
 
   <ActivityTable

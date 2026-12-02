@@ -1,10 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { ActivityLogEntry, ActivityStatsData } from "../../lib/types";
+  import type { ActivityLogEntry } from "../../lib/types";
   import {
     activityRevision,
     getActivity,
-    getActivityStats,
     inflightRequestEntries,
   } from "../../stores/api";
   import { connectionState } from "../../stores/theme";
@@ -30,7 +29,6 @@
   );
 
   let modelMetrics = $state<ActivityLogEntry[]>([]);
-  let stats = $state<ActivityStatsData | null>(null);
   let page = $state(1);
   let limit = $state($storedPageSize);
   let sort = $state("id");
@@ -40,11 +38,8 @@
   // svelte-ignore state_referenced_locally
   let filters = $state<ActivityFilters>(normalizeActivityFilters($storedFilters));
   let requestID = 0;
-  let statsRequestID = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRefresh = 0;
-  let lastStatsRefresh = 0;
 
   let modelInflightRequests = $derived(
     $inflightRequestEntries.filter((request) => request.model === modelId)
@@ -65,27 +60,6 @@
       totalPages = activity.total_pages;
     } catch (error) {
       console.error("Failed to refresh model activity:", error);
-    }
-  }
-
-  async function refreshStats() {
-    if (statsRefreshTimer !== null) {
-      clearTimeout(statsRefreshTimer);
-      statsRefreshTimer = null;
-    }
-    lastStatsRefresh = Date.now();
-    const id = ++statsRequestID;
-    const requestedModelID = modelId;
-    try {
-      const activityStats = await getActivityStats(requestedModelID);
-      if (id !== statsRequestID || requestedModelID !== modelId) return;
-      stats = activityStats;
-    } catch (error) {
-      // Statistics are supplementary to the activity table. Keep the table
-      // usable if the aggregate request fails.
-      if (id === statsRequestID && requestedModelID === modelId) {
-        console.error("Failed to refresh model activity stats:", error);
-      }
     }
   }
 
@@ -122,17 +96,6 @@
     }, wait);
   }
 
-  // scheduleStatsRefresh throttles SSE-driven stats refreshes independently
-  // from the table so browsing older pages does not stop the aggregate cards.
-  function scheduleStatsRefresh() {
-    if (statsRefreshTimer !== null) return;
-    const wait = Math.max(0, 1000 - (Date.now() - lastStatsRefresh));
-    statsRefreshTimer = setTimeout(() => {
-      statsRefreshTimer = null;
-      refreshStats();
-    }, wait);
-  }
-
   // Refresh immediately on connect and when the user changes the model or
   // paging/sorting.
   $effect(() => {
@@ -148,18 +111,6 @@
     });
   });
 
-  // Model changes must clear the previous model's aggregates immediately and
-  // invalidate any in-flight stats response before loading the new model.
-  $effect(() => {
-    modelId;
-    const connected = $connectionState === "connected";
-    untrack(() => {
-      stats = null;
-      statsRequestID++;
-      if (connected) refreshStats();
-    });
-  });
-
   // New activity only changes what page 1 shows; skip SSE-driven refreshes
   // while browsing older pages. seenRevision keeps the effect's initial run
   // (and re-runs from other deps) from scheduling a redundant fetch.
@@ -170,7 +121,6 @@
     untrack(() => {
       if (revision === seenRevision) return;
       seenRevision = revision;
-      scheduleStatsRefresh();
       if (page === 1) scheduleRefresh();
     });
   });
@@ -178,13 +128,12 @@
   $effect(() => {
     return () => {
       if (refreshTimer !== null) clearTimeout(refreshTimer);
-      if (statsRefreshTimer !== null) clearTimeout(statsRefreshTimer);
     };
   });
 </script>
 
 <div class="space-y-4">
-  <ActivityStats {stats} />
+  <ActivityStats {modelId} />
 
   <ActivityTable
     metrics={modelMetrics}
