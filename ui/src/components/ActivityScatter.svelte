@@ -6,7 +6,6 @@
     PointElement,
     LinearScale,
     LogarithmicScale,
-    Tooltip,
     type ChartOptions,
   } from "chart.js";
   import { isDarkMode } from "../stores/theme";
@@ -14,7 +13,7 @@
 
   import { activityChartSettings, type ActivityChartPoint, type ActivityMetric, type ColorBy } from "../lib/activityScatter";
 
-  Chart.register(ScatterController, PointElement, LinearScale, LogarithmicScale, Tooltip);
+  Chart.register(ScatterController, PointElement, LinearScale, LogarithmicScale);
 
   let { points, metric, colorBy, colors }: {
     points: ActivityChartPoint[]; metric: ActivityMetric; colorBy: ColorBy; colors: ReadonlyMap<string, string>;
@@ -34,18 +33,9 @@
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      interaction: { mode: "nearest", intersect: false },
+      interaction: { mode: "nearest", intersect: true },
       plugins: {
         legend: { display: false },
-        tooltip: {
-          enabled: false,
-          // Coincident points can tie for nearest.
-          filter: (_item, index) => index === 0,
-          external: ({ tooltip }) => {
-            const point = tooltip.getActiveElements()[0];
-            hoveredPoint = point ? data[point.index] : undefined;
-          },
-        },
       },
       scales: {
         x: {
@@ -83,6 +73,13 @@
         }],
       },
       options: buildOptions($isDarkMode, points),
+      plugins: [{
+        id: "activity-point-details",
+        afterEvent: (chart, { inChartArea }) => {
+          const point = inChartArea ? chart.getActiveElements()[0] : undefined;
+          hoveredPoint = point ? points[point.index] : undefined;
+        },
+      }],
     });
     return () => chart.destroy();
   });
@@ -98,23 +95,21 @@
   });
 </script>
 
-<div class="bg-muted/30 text-muted-foreground mt-2 h-24 overflow-hidden rounded-md border px-2 py-1 text-xs leading-4">
-  {#if hoveredPoint}
-    <div class="text-foreground line-clamp-2 font-medium wrap-anywhere">{hoveredPoint.model}</div>
-    <div class="truncate">Session: {hoveredPoint.session_id || "No session"}</div>
-    <div class="grid grid-cols-2 gap-x-2">
-      {#each hoveredPoint.tooltipLines as line}
-        <div class="truncate">{line}</div>
-      {/each}
-    </div>
-  {:else if points.length}
-    Hover over the chart for request details
-  {/if}
-</div>
-<div class="mt-2 h-[180px] w-full">
+<div class="relative mt-2 h-[180px] w-full">
   <canvas
     bind:this={canvas}
     aria-label="{settings.title} by prompt token count, {nf.format(points.length)} requests plotted"
   >{settings.title} by prompt token count, {nf.format(points.length)} requests plotted.</canvas>
+  {#if hoveredPoint}
+    <div class="bg-popover text-popover-foreground pointer-events-none absolute bottom-full left-0 z-10 mb-1 w-max max-w-full rounded-md border px-2 py-1 text-xs leading-4 shadow-sm wrap-anywhere">
+      <div class="font-medium">{hoveredPoint.model}</div>
+      <div>Session: {hoveredPoint.session_id || "No session"}</div>
+      <div class="flex flex-wrap gap-x-3">
+        {#each hoveredPoint.tooltipLines as line}
+          <div>{line}</div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 </div>
 <div class="text-muted-foreground mt-1 text-xs">{nf.format(points.length)} requests plotted</div>
