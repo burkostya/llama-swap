@@ -21,6 +21,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/stretchr/testify/require"
 )
 
 type apiResourceProcess struct {
@@ -102,11 +103,14 @@ models:
 }
 
 func TestProxy_ResourcesRecordsLocalActivity(t *testing.T) {
-	s, _, _ := resourceAPIServer(t)
+	s, r, _ := resourceAPIServer(t)
 	w := resourceAPIRequest(s, "PUT", "/api/resources/demand", `{"model":"worker","source":"main","hasWork":true}`, "secret")
 	if w.Code != http.StatusOK {
 		t.Fatalf("activate worker: %d %s", w.Code, w.Body.String())
 	}
+	require.Eventually(t, func() bool {
+		return r.Snapshot().Backends["worker"].State == "ready"
+	}, 5*time.Second, time.Millisecond, "demand worker must be ready to serve HTTP")
 	req := chatRequest("worker")
 	req.Header.Set("Authorization", "Bearer secret")
 	w = httptest.NewRecorder()

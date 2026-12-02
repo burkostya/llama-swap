@@ -746,6 +746,13 @@ func (r *Resources) ForceStop(id string, generation uint64) error {
 }
 
 func (r *Resources) Handles(id string) bool { _, ok := r.cfg.Models[id]; return ok }
+
+// Evictions is a capacity-scheduler query. Resource ownership changes only
+// through the coordinator's admission and drain lifecycle.
+func (r *Resources) Evictions(context.Context, ...string) (map[string]Eviction, error) {
+	return nil, fmt.Errorf("resources router does not support eviction estimates")
+}
+
 func (r *Resources) ProcessLogger(id string) (*logmon.Monitor, bool) {
 	type result struct {
 		log *logmon.Monitor
