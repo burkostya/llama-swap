@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -60,6 +61,11 @@ type resourceBackend struct {
 	runtime                                                               *resourceRuntimeIdentity
 	runtimePending, runtimeReleased, processExitedConfirmed, forcePending bool
 	runtimeNextCheck                                                      time.Time
+
+	// During a handoff, waiters belong to the current startup. Later
+	// arrivals wait for another activation after the competitor.
+	handoffTo       *resourceBackend
+	deferredWaiters []*resourceWaiter
 }
 
 type resourceWaiter struct {
@@ -240,27 +246,33 @@ func (r *Resources) enqueue(b *resourceBackend) {
 }
 
 func (r *Resources) pruneWaiters(b *resourceBackend) {
-	live := b.waiters[:0]
-	for _, w := range b.waiters {
-		if w.ctx.Err() == nil {
-			live = append(live, w)
-		}
-	}
-	b.waiters = live
+	cancelled := func(w *resourceWaiter) bool { return w.ctx.Err() != nil }
+	b.waiters = slices.DeleteFunc(b.waiters, cancelled)
+	b.deferredWaiters = slices.DeleteFunc(b.deferredWaiters, cancelled)
 }
 
 func (r *Resources) demanded(b *resourceBackend) bool {
-	return len(b.sources) > 0 || len(b.waiters) > 0
+	return len(b.sources) > 0 || len(b.waiters) > 0 || len(b.deferredWaiters) > 0
 }
 
-func (r *Resources) failWaiters(b *resourceBackend, message string) {
-	for _, w := range b.waiters {
+func failResourceWaiters(waiters []*resourceWaiter, message string) {
+	for _, w := range waiters {
 		select {
 		case w.reply <- resourceGrant{status: http.StatusServiceUnavailable, message: message}:
 		case <-w.ctx.Done():
 		}
 	}
+}
+
+func (r *Resources) failWaiters(b *resourceBackend, message string) {
+	failResourceWaiters(b.waiters, message)
 	b.waiters = nil
+}
+
+func (r *Resources) failAllWaiters(b *resourceBackend, message string) {
+	r.failWaiters(b, message)
+	failResourceWaiters(b.deferredWaiters, message)
+	b.deferredWaiters = nil
 }
 
 func (r *Resources) grantWaiters(b *resourceBackend) {
@@ -527,6 +539,32 @@ func (r *Resources) tick(now time.Time) {
 	}
 }
 
+func (r *Resources) reconcileHandoff(b *resourceBackend) {
+	competitor := b.handoffTo
+	if competitor == nil {
+		return
+	}
+	if !competitor.queued {
+		b.handoffTo = nil
+		b.waiters = append(b.waiters, b.deferredWaiters...)
+		b.deferredWaiters = nil
+		if b.state == "starting" || b.state == "ready" {
+			// The existing activation can serve these waiters if the
+			// competitor withdrew before drain began.
+			b.queued = false
+			r.grantWaiters(b)
+		}
+		return
+	}
+	if b.state == "starting" {
+		r.pruneWaiters(b)
+		if len(b.waiters) > 0 {
+			return
+		}
+	}
+	r.beginDrain(b, "queued competitor "+competitor.id)
+}
+
 func (r *Resources) reconcile() {
 	if r.frozen {
 		return
@@ -548,11 +586,17 @@ func (r *Resources) reconcile() {
 		}
 		return
 	}
+	for _, b := range r.backends {
+		r.reconcileHandoff(b)
+	}
 	priorities := r.cfg.Routing.Scheduler.Settings.Fifo.Priority
 	sort.SliceStable(r.queue, func(i, j int) bool { return priorities[r.queue[i]] > priorities[r.queue[j]] })
 	ahead := map[string]bool{}
 	for _, id := range r.queue {
 		b := r.backends[id]
+		if !b.queued || b.handoffTo != nil {
+			continue
+		}
 		if b.state == "ready" {
 			b.queued = false
 			r.grantWaiters(b)
@@ -576,6 +620,16 @@ func (r *Resources) reconcile() {
 		conflicts := r.conflicts(b)
 		if len(conflicts) > 0 {
 			for _, owner := range conflicts {
+				if owner.handoffTo != nil {
+					continue
+				}
+				if owner.state == "starting" {
+					r.pruneWaiters(owner)
+					if len(owner.waiters) > 0 {
+						owner.handoffTo = b
+						continue
+					}
+				}
 				r.beginDrain(owner, "queued competitor "+b.id)
 				r.stopIfDrained(owner)
 			}
@@ -848,10 +902,15 @@ func (r *Resources) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			return
 		}
+		if b.handoffTo != nil {
+			b.deferredWaiters = append(b.deferredWaiters, waiter)
+			r.enqueue(b)
+			return
+		}
 		b.waiters = append(b.waiters, waiter)
 		if b.state == "ready" {
 			r.grantWaiters(b)
-		} else {
+		} else if b.state != "starting" {
 			r.enqueue(b)
 		}
 	}) {
@@ -892,7 +951,7 @@ func (r *Resources) Unload(_ time.Duration, ids ...string) {
 			if b := r.backends[id]; b != nil {
 				b.sources = map[string]time.Time{}
 				b.queued = false
-				r.failWaiters(b, "backend unloaded")
+				r.failAllWaiters(b, "backend unloaded")
 				r.beginDrain(b, "manual unload")
 			}
 		}
@@ -911,7 +970,7 @@ func (r *Resources) DrainForPause() {
 		for _, b := range r.backends {
 			b.sources = map[string]time.Time{}
 			b.queued = false
-			r.failWaiters(b, swaputil.ErrInferencePaused.Error())
+			r.failAllWaiters(b, swaputil.ErrInferencePaused.Error())
 			r.beginDrain(b, "inference paused")
 		}
 		r.queue = nil
@@ -931,7 +990,7 @@ func (r *Resources) Shutdown(_ time.Duration) error {
 		for _, b := range r.backends {
 			b.queued = false
 			b.sources = map[string]time.Time{}
-			r.failWaiters(b, "supervisor shutting down")
+			r.failAllWaiters(b, "supervisor shutting down")
 			r.beginDrain(b, "supervisor shutdown")
 		}
 	}) {

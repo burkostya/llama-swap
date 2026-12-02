@@ -68,14 +68,18 @@ it does not add queue entries. Send `false` to withdraw that source. Multiple
 sources are combined. An expired heartbeat withdraws demand; it does not prove
 that a running worker released the resource.
 
-A new conflicting waiter closes the current owner's admission, waits for
-already forwarded HTTP requests, then requests graceful shutdown. There is no
-quantum or minimum residence window. The worker stops polling for new jobs,
-finishes accepted work, releases its devices, and exits. FIFO (with existing
-per-model priorities) orders activations, not individual jobs; it does not
-guarantee a number of jobs per activation. Workers must handle drain arriving
-immediately after startup. After a victim exits, only a fresh `true` report or
-new HTTP activation requeues it; old demand cannot create a restart loop.
+A queued competitor closes the current owner's admission. If the owner is
+still starting, live HTTP requests already waiting for it can complete once
+it passes its readiness check. Cancellation of all those requests lets the
+drain start early. Later requests to the owner wait for its next activation
+after the competitor gets the resources.
+
+The supervisor waits for accepted HTTP work to finish before requesting
+graceful shutdown. The worker then stops polling for new jobs, finishes
+accepted work, releases its devices, and exits. Workers started solely by
+demand can receive the drain signal during startup. FIFO with per-model
+priorities orders activations. A fresh `true` report or a new HTTP request
+can requeue a worker for another activation.
 
 ## Pause workers
 

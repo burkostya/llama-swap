@@ -24,6 +24,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+	"github.com/stretchr/testify/require"
 )
 
 type resourceFake struct {
@@ -535,6 +536,173 @@ func TestResources_RequestsFinishBeforeDrain(t *testing.T) {
 	}
 	if f.latest("a").stopCalls.Load() != 1 {
 		t.Fatal("drain did not begin after request completion")
+	}
+}
+
+func TestResources_StartupHandoff(t *testing.T) {
+	run := func(t *testing.T) (*Resources, *resourceFactory, *resourceFake, func(), func()) {
+		t.Helper()
+		c := resourceTestConfig(t, `  a: {cmd: a, proxy: http://127.0.0.1:5800, resources: [gpu0], checkEndpoint: none}
+  b: {cmd: b, proxy: http://127.0.0.1:5801, resources: [gpu0], checkEndpoint: none}
+`)
+		c.Routing.Scheduler.Settings.Fifo.Priority = map[string]int{"a": 1}
+		a := newResourceFake()
+		a.startGate = make(chan struct{})
+		a.serveGate = make(chan struct{})
+		allowReady := sync.OnceFunc(func() { close(a.startGate) })
+		allowResponse := sync.OnceFunc(func() { close(a.serveGate) })
+		firstA := true
+		f := &resourceFactory{models: map[string][]*resourceFake{}, newProcess: func(id string) *resourceFake {
+			if id == "a" && firstA {
+				firstA = false
+				return a
+			}
+			return newResourceFake()
+		}}
+		r := resourceTestRouter(t, c, f)
+		t.Cleanup(allowReady)
+		t.Cleanup(allowResponse)
+		return r, f, a, allowReady, allowResponse
+	}
+
+	t.Run("completes HTTP requests in ownership order", func(t *testing.T) {
+		r, f, a, allowReady, allowResponse := run(t)
+		first, _ := resourceHTTPRequest(t, r, "a")
+		initial := resourceAwait(t, r, "a", "starting")
+		competitor, _ := resourceHTTPRequest(t, r, "b")
+		resourceAwait(t, r, "b", "queued")
+		require.Equal(t, "starting", r.Snapshot().Backends["a"].State)
+
+		late, _ := resourceHTTPRequest(t, r, "a")
+		require.Eventually(t, func() bool {
+			return r.Snapshot().Backends["a"].QueuePosition > 0
+		}, 5*time.Second, 5*time.Millisecond)
+		allowReady()
+		draining := resourceAwait(t, r, "a", "draining")
+		require.Equal(t, 1, draining.Inflight)
+		stopSent := make(chan bool, 1)
+		require.True(t, r.submit(func() { stopSent <- r.backends["a"].stopSent }))
+		require.False(t, <-stopSent, "stop sent while A was serving the first request")
+		require.Nil(t, f.latest("b"))
+
+		allowResponse()
+		resourceAwaitHTTP(t, first, http.StatusOK)
+		resourceAwaitSignal(t, a.stopBegan)
+		require.Equal(t, initial.Generation, r.Snapshot().Pools["gpu0"].Generation)
+		require.Same(t, a, f.latest("a"))
+		require.Nil(t, f.latest("b"), "B started before A released the pool")
+		a.stopOnce.Do(func() { close(a.stopGate) })
+		resourceAwaitHTTP(t, competitor, http.StatusOK)
+		b := f.latest("b")
+		resourceAwaitSignal(t, b.stopBegan)
+		require.Same(t, a, f.latest("a"), "higher-priority request restarted A before B released the pool")
+		b.stopOnce.Do(func() { close(b.stopGate) })
+		resourceAwaitHTTP(t, late, http.StatusOK)
+		require.Greater(t, r.Snapshot().Backends["a"].Generation, initial.Generation)
+	})
+
+	t.Run("cancelled owner request permits early drain", func(t *testing.T) {
+		r, f, a, allowReady, _ := run(t)
+		_, cancel := resourceHTTPRequest(t, r, "a")
+		resourceAwait(t, r, "a", "starting")
+		competitor, _ := resourceHTTPRequest(t, r, "b")
+		resourceAwait(t, r, "b", "queued")
+		require.Equal(t, "starting", r.Snapshot().Backends["a"].State)
+
+		cancel()
+		resourceAwait(t, r, "a", "draining")
+		require.Nil(t, f.latest("b"))
+		allowReady()
+		resourceAwaitSignal(t, a.stopBegan)
+		a.stopOnce.Do(func() { close(a.stopGate) })
+		resourceAwaitHTTP(t, competitor, http.StatusOK)
+	})
+
+	t.Run("cancelled competitor reopens admissions", func(t *testing.T) {
+		r, f, a, allowReady, allowResponse := run(t)
+		first, _ := resourceHTTPRequest(t, r, "a")
+		initial := resourceAwait(t, r, "a", "starting")
+		_, cancel := resourceHTTPRequest(t, r, "b")
+		resourceAwait(t, r, "b", "queued")
+		require.Equal(t, "starting", r.Snapshot().Backends["a"].State)
+		late, _ := resourceHTTPRequest(t, r, "a")
+		require.Eventually(t, func() bool {
+			return r.Snapshot().Backends["a"].QueuePosition > 0
+		}, 5*time.Second, 5*time.Millisecond)
+
+		cancel()
+		resourceAwait(t, r, "b", "stopped")
+		allowReady()
+		allowResponse()
+		resourceAwaitHTTP(t, first, http.StatusOK)
+		resourceAwaitHTTP(t, late, http.StatusOK)
+		require.Equal(t, initial.Generation, resourceAwait(t, r, "a", "ready").Generation)
+		require.Zero(t, a.stopCalls.Load())
+		require.Nil(t, f.latest("b"))
+	})
+
+	t.Run("manual unload rejects both sets of waiters", func(t *testing.T) {
+		r, _, _, _, _ := run(t)
+		first, _ := resourceHTTPRequest(t, r, "a")
+		resourceAwait(t, r, "a", "starting")
+		resourceHTTPRequest(t, r, "b")
+		resourceAwait(t, r, "b", "queued")
+		late, _ := resourceHTTPRequest(t, r, "a")
+		require.Eventually(t, func() bool {
+			return r.Snapshot().Backends["a"].QueuePosition > 0
+		}, 5*time.Second, 5*time.Millisecond)
+
+		r.Unload(0, "a")
+		resourceAwaitHTTP(t, first, http.StatusServiceUnavailable)
+		resourceAwaitHTTP(t, late, http.StatusServiceUnavailable)
+		require.Equal(t, "manual unload", resourceAwait(t, r, "a", "draining").Reason)
+	})
+
+	t.Run("readiness timeout rejects protected waiter", func(t *testing.T) {
+		r, f, _, _, _ := run(t)
+		first, _ := resourceHTTPRequest(t, r, "a")
+		resourceAwait(t, r, "a", "starting")
+		resourceHTTPRequest(t, r, "b")
+		resourceAwait(t, r, "b", "queued")
+
+		resourceAdvance(r, time.Duration(r.cfg.HealthCheckTimeout)*time.Second+2*time.Second)
+		resourceAwaitHTTP(t, first, http.StatusServiceUnavailable)
+		require.Contains(t, resourceAwait(t, r, "a", "blocked").Reason, "startup readiness timeout")
+		require.Nil(t, f.latest("b"))
+	})
+}
+
+func resourceHTTPRequest(t *testing.T, r *Resources, model string) (<-chan *httptest.ResponseRecorder, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx = swaputil.SetContext(ctx, swaputil.ReqContextData{Model: model, ModelID: model})
+	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		response <- w
+	}()
+	return response, cancel
+}
+
+func resourceAwaitHTTP(t *testing.T, response <-chan *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	select {
+	case w := <-response:
+		require.Equal(t, status, w.Code, w.Body.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP request did not return")
+	}
+}
+
+func resourceAwaitSignal(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not signal stop")
 	}
 }
 
