@@ -21,6 +21,7 @@
   } = $props();
   let settings = $derived(activityChartSettings[metric]);
   let pointColors = $derived(points.map((point) => colors.get(point[colorBy])!));
+  let hoveredPoint = $state.raw<ActivityChartPoint>();
   let canvas: HTMLCanvasElement;
   let chart: Chart<"scatter", ActivityChartPoint[]>;
   const nf = new Intl.NumberFormat();
@@ -28,7 +29,6 @@
   function buildOptions(dark: boolean, data: ActivityChartPoint[]): ChartOptions<"scatter"> {
     const tick = dark ? "#9ca3af" : "#6b7280";
     const grid = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)";
-    const tooltipText = dark ? "#f3f4f6" : "#111827";
     const bounds = promptLogBounds(data);
     return {
       responsive: true,
@@ -38,21 +38,12 @@
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: dark ? "#1f2937" : "#ffffff",
-          titleColor: tooltipText,
-          bodyColor: tooltipText,
-          borderColor: dark ? "#374151" : "#e5e7eb",
-          borderWidth: 1,
-          displayColors: false,
-          // Overlapping requests can tie for nearest; show one instead of an
-          // unbounded tooltip with a line for every coincident point.
+          enabled: false,
+          // Coincident points can tie for nearest.
           filter: (_item, index) => index === 0,
-          callbacks: {
-            title: (items) => (items[0]?.raw as ActivityChartPoint | undefined)?.model ?? "",
-            label: (item) => {
-              const point = item.raw as ActivityChartPoint;
-              return [`Session: ${point.session_id || "No session"}`, ...point.tooltipLines];
-            },
+          external: ({ tooltip }) => {
+            const point = tooltip.getActiveElements()[0];
+            hoveredPoint = point ? data[point.index] : undefined;
           },
         },
       },
@@ -107,6 +98,19 @@
   });
 </script>
 
+<div class="bg-muted/30 text-muted-foreground mt-2 h-24 overflow-hidden rounded-md border px-2 py-1 text-xs leading-4">
+  {#if hoveredPoint}
+    <div class="text-foreground line-clamp-2 font-medium wrap-anywhere">{hoveredPoint.model}</div>
+    <div class="truncate">Session: {hoveredPoint.session_id || "No session"}</div>
+    <div class="grid grid-cols-2 gap-x-2">
+      {#each hoveredPoint.tooltipLines as line}
+        <div class="truncate">{line}</div>
+      {/each}
+    </div>
+  {:else if points.length}
+    Hover over the chart for request details
+  {/if}
+</div>
 <div class="mt-2 h-[180px] w-full">
   <canvas
     bind:this={canvas}
