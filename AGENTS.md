@@ -67,6 +67,8 @@ The upstream optional Docs Agent training pipeline may retain its Python files.
 
 ### git commit rules
 
+- As part of the standard workflow, commit each logical change as soon as it
+  passes the required checks. Include its tests and documentation in that commit.
 - Run `gofmt -w <file>` before committing to fix any formatting
 - Use this format for commit messages:
 - When referencing issues use "fix: #123", "update: #123"
