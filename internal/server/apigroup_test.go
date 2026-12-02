@@ -568,10 +568,10 @@ func TestServer_APIMetricsStats(t *testing.T) {
 	if len(stats.PromptPoints) != 2 || stats.PromptPoints[0].Model == stats.PromptPoints[1].Model {
 		t.Fatalf("session prompt points = %+v", stats.PromptPoints)
 	}
-	if len(stats.GenerationPoints) != 1 || stats.GenerationPoints[0] != (store.GenerationPoint{Model: "m1", InputTokens: 1, TokensPerSecond: 20}) {
+	if len(stats.GenerationPoints) != 1 || stats.GenerationPoints[0] != (store.GenerationPoint{SessionID: "shared", Model: "m1", InputTokens: 1, TokensPerSecond: 20}) {
 		t.Fatalf("session generation points = %+v", stats.GenerationPoints)
 	}
-	if len(stats.DraftPoints) != 1 || stats.DraftPoints[0] != (store.DraftPoint{Model: "m1", InputTokens: 1, DraftTokens: 20, DraftAccTokens: 10}) {
+	if len(stats.DraftPoints) != 1 || stats.DraftPoints[0] != (store.DraftPoint{SessionID: "shared", Model: "m1", InputTokens: 1, DraftTokens: 20, DraftAccTokens: 10}) {
 		t.Fatalf("session draft points = %+v", stats.DraftPoints)
 	}
 	if stats.GenerationHistogram == nil || stats.GenerationHistogram.Min != 20 || stats.GenerationHistogram.Max != 20 {
@@ -589,7 +589,7 @@ func TestServer_APIMetricsStats(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 		t.Fatalf("unmarshal combined stats: %v", err)
 	}
-	want := store.PromptPoint{Model: "m2", InputTokens: 5, CachedTokens: 0, PromptPerSecond: 50}
+	want := store.PromptPoint{SessionID: "shared", Model: "m2", InputTokens: 5, CachedTokens: 0, PromptPerSecond: 50}
 	if len(stats.PromptPoints) != 1 || stats.PromptPoints[0] != want {
 		t.Fatalf("combined prompt points = %+v, want %+v", stats.PromptPoints, want)
 	}
@@ -613,6 +613,55 @@ func TestServer_APIMetricsStats(t *testing.T) {
 	}
 	if stats.TotalRequests != 0 || stats.TotalInputTokens != 0 || stats.TotalOutputTokens != 0 || stats.TotalCacheTokens != 0 || stats.PromptHistogram != nil || stats.GenerationHistogram != nil || stats.DraftHistogram != nil {
 		t.Fatalf("unknown session stats = %+v, want empty", stats)
+	}
+}
+
+func TestServer_APIMetricsStatsRange(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	for _, entry := range []ActivityLogEntry{
+		{Timestamp: time.Unix(1, 0), Model: "a", SessionID: "s", Tokens: TokenMetrics{InputTokens: 10, PromptPerSecond: 100, TokensPerSecond: 15, DraftTokens: 10, DraftAccTokens: 1}},
+		{Timestamp: time.Unix(2, 0), Model: "a", SessionID: "s", Tokens: TokenMetrics{InputTokens: 7, CachedTokens: 2, OutputTokens: 8, PromptPerSecond: 50, TokensPerSecond: 20, DraftTokens: 4, DraftAccTokens: 3}},
+		{Timestamp: time.Unix(3, 0), Model: "a", SessionID: "s", Tokens: TokenMetrics{OutputTokens: 1}},
+		{Timestamp: time.Unix(3, 0), Model: "b", SessionID: "s"},
+		{Timestamp: time.Unix(3, 0), Model: "a", SessionID: "other"},
+		{Timestamp: time.Unix(4, 0), Model: "a", SessionID: "s"},
+	} {
+		if _, ok := s.metrics.queueMetrics(entry); !ok {
+			t.Fatal("queueMetrics failed")
+		}
+	}
+	for _, tc := range []struct {
+		query string
+		count int
+	}{
+		{"?start=1970-01-01T00:00:02Z&end=1970-01-01T00:00:03Z", 4},
+		{"?start=1970-01-01T00:00:02Z&end=1970-01-01T00:00:03Z&model=a&session_id=s", 2},
+		{"?start=1970-01-01T00:00:03.5Z", 1},
+		{"?end=1970-01-01T00:00:00Z", 0},
+		{"?start=bad", -1}, {"?end=bad", -1},
+		{"?start=1970-01-01T00:00:03Z&end=1970-01-01T00:00:02Z", -1},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/stats"+tc.query, nil))
+			if tc.count < 0 {
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d", w.Code)
+				}
+				return
+			}
+			var stats store.ActivityStats
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &stats) != nil || stats.TotalRequests != tc.count {
+				t.Fatalf("stats = %d %s", w.Code, w.Body.String())
+			}
+			if tc.count == 2 {
+				if stats.TotalInputTokens != 7 || stats.TotalCacheTokens != 2 || stats.TotalOutputTokens != 9 ||
+					len(stats.PromptPoints) != 1 || len(stats.GenerationPoints) != 1 || len(stats.DraftPoints) != 1 ||
+					stats.PromptHistogram == nil || stats.GenerationHistogram == nil || stats.DraftHistogram == nil {
+					t.Fatalf("bounded stats = %+v", stats)
+				}
+			}
+		})
 	}
 }
 

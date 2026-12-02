@@ -150,12 +150,14 @@ func TotalPages(total, limit int) int {
 
 // ActivityStatsQuery narrows a Stats call. An empty Model matches all models.
 type ActivityStatsQuery struct {
-	Model     string
-	SessionID string
+	Start, End time.Time
+	Model      string
+	SessionID  string
 }
 
 // PromptPoint describes one request's prompt size and prefill speed.
 type PromptPoint struct {
+	SessionID       string  `json:"session_id"`
 	Model           string  `json:"model"`
 	InputTokens     int     `json:"input_tokens"`
 	CachedTokens    int     `json:"cache_tokens"`
@@ -164,6 +166,7 @@ type PromptPoint struct {
 
 // GenerationPoint describes one request's prompt size and generation speed.
 type GenerationPoint struct {
+	SessionID       string  `json:"session_id"`
 	Model           string  `json:"model"`
 	InputTokens     int     `json:"input_tokens"`
 	TokensPerSecond float64 `json:"tokens_per_second"`
@@ -171,6 +174,7 @@ type GenerationPoint struct {
 
 // DraftPoint describes one request's prompt size and draft acceptance counts.
 type DraftPoint struct {
+	SessionID      string `json:"session_id"`
 	Model          string `json:"model"`
 	InputTokens    int    `json:"input_tokens"`
 	DraftTokens    int    `json:"draft_tokens"`

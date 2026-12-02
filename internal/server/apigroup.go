@@ -242,7 +242,14 @@ func (s *Server) handleAPIActivity(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIActivityStats serves aggregate activity statistics and histograms.
 func (s *Server) handleAPIActivityStats(w http.ResponseWriter, r *http.Request) {
+	start, end, err := parseActivityRange(r)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	stats, err := s.store.Activity().Stats(r.Context(), store.ActivityStatsQuery{
+		Start:     start,
+		End:       end,
 		Model:     strings.TrimSpace(r.URL.Query().Get("model")),
 		SessionID: r.URL.Query().Get("session_id"),
 	})
@@ -267,8 +274,7 @@ func parseActivityLimit(raw string) (int, error) {
 
 // parseActivityTime reads an optional RFC3339 timestamp param, matching the
 // ?after= convention used by handleAPIPerformance. A missing param is the zero
-// time, which the store treats as unbounded. The UI does not send these; they
-// exist for direct API consumers.
+// time, which the store treats as unbounded.
 func parseActivityTime(r *http.Request, param string) (time.Time, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get(param))
 	if raw == "" {
@@ -279,6 +285,21 @@ func parseActivityTime(r *http.Request, param string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("invalid '%s' timestamp, use RFC3339 format", param)
 	}
 	return parsed, nil
+}
+
+func parseActivityRange(r *http.Request) (time.Time, time.Time, error) {
+	start, err := parseActivityTime(r, "start")
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	end, err := parseActivityTime(r, "end")
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if !start.IsZero() && !end.IsZero() && start.After(end) {
+		return time.Time{}, time.Time{}, fmt.Errorf("start must be before end")
+	}
+	return start, end, nil
 }
 
 // parseActivityID reads an optional row id bound. A missing param is 0, which
@@ -312,16 +333,9 @@ func parseActivityQuery(r *http.Request) (store.ActivityQuery, error) {
 		}
 	}
 
-	start, err := parseActivityTime(r, "start")
+	start, end, err := parseActivityRange(r)
 	if err != nil {
 		return store.ActivityQuery{}, err
-	}
-	end, err := parseActivityTime(r, "end")
-	if err != nil {
-		return store.ActivityQuery{}, err
-	}
-	if !start.IsZero() && !end.IsZero() && start.After(end) {
-		return store.ActivityQuery{}, fmt.Errorf("start must be before end")
 	}
 	query.Start, query.End = start, end
 

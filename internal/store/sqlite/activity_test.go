@@ -132,9 +132,9 @@ func TestActivity_PromptPoints(t *testing.T) {
 	}
 	defer st.Close()
 
-	short := store.PromptPoint{Model: "m1", InputTokens: 21, CachedTokens: 35814, PromptPerSecond: 30.2}
-	long := store.PromptPoint{Model: "m2", InputTokens: 1560, CachedTokens: 13013, PromptPerSecond: 313.4}
-	other := store.PromptPoint{Model: "m1", InputTokens: 63, CachedTokens: -1, PromptPerSecond: 64.3}
+	short := store.PromptPoint{SessionID: "shared", Model: "m1", InputTokens: 21, CachedTokens: 35814, PromptPerSecond: 30.2}
+	long := store.PromptPoint{SessionID: "shared", Model: "m2", InputTokens: 1560, CachedTokens: 13013, PromptPerSecond: 313.4}
+	other := store.PromptPoint{SessionID: "other", Model: "m1", InputTokens: 63, CachedTokens: -1, PromptPerSecond: 64.3}
 	insert := func(p store.PromptPoint, session string) {
 		t.Helper()
 		_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
@@ -274,8 +274,8 @@ func TestActivity_GenerationAndDraftPoints(t *testing.T) {
 			wantDraft, gotDraft := map[store.DraftPoint]int{}, map[store.DraftPoint]int{}
 			for _, i := range tt.indexes {
 				e := entries[i]
-				wantGen[store.GenerationPoint{Model: e.Model, InputTokens: e.Tokens.InputTokens, TokensPerSecond: e.Tokens.TokensPerSecond}]++
-				wantDraft[store.DraftPoint{Model: e.Model, InputTokens: e.Tokens.InputTokens, DraftTokens: e.Tokens.DraftTokens, DraftAccTokens: e.Tokens.DraftAccTokens}]++
+				wantGen[store.GenerationPoint{Model: e.Model, SessionID: e.SessionID, InputTokens: e.Tokens.InputTokens, TokensPerSecond: e.Tokens.TokensPerSecond}]++
+				wantDraft[store.DraftPoint{Model: e.Model, SessionID: e.SessionID, InputTokens: e.Tokens.InputTokens, DraftTokens: e.Tokens.DraftTokens, DraftAccTokens: e.Tokens.DraftAccTokens}]++
 			}
 			for _, p := range stats.GenerationPoints {
 				gotGen[p]++

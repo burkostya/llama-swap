@@ -139,15 +139,14 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 }
 
 func (r *activityRepository) Stats(ctx context.Context, query store.ActivityStatsQuery) (store.ActivityStats, error) {
-	filter := store.ActivityFilter{}
+	filter := store.ActivityFilter{Start: query.Start, End: query.End, SessionID: query.SessionID}
 	if model := strings.TrimSpace(query.Model); model != "" {
 		filter.Models = []string{model}
 	}
-	filter.SessionID = query.SessionID
 	where, args := activityWhere(filter)
 	totalExpr := "COALESCE(MAX(id), 0)"
-	if query.SessionID != "" {
-		// IDs span all sessions; a session's total counts its retained rows.
+	if query.SessionID != "" || !query.Start.IsZero() || !query.End.IsZero() {
+		// IDs span all sessions and periods. Count the matching retained rows.
 		totalExpr = "COUNT(*)"
 	}
 	row := r.db.QueryRowContext(ctx, `
@@ -184,7 +183,7 @@ func (r *activityRepository) populateChartData(ctx context.Context, where string
 		filter += ` AND ` + condition
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT model_id, input_tokens, cache_tokens, prompt_per_second, tokens_per_second, draft_tokens, draft_acc_tokens FROM activity`+filter, args...)
+		`SELECT model_id, session_id, input_tokens, cache_tokens, prompt_per_second, tokens_per_second, draft_tokens, draft_acc_tokens FROM activity`+filter, args...)
 	if err != nil {
 		return fmt.Errorf("activity histogram: %w", err)
 	}
@@ -194,7 +193,7 @@ func (r *activityRepository) populateChartData(ctx context.Context, where string
 		var point store.PromptPoint
 		var genValue float64
 		var draftTokens, draftAccTokens int
-		if err := rows.Scan(&point.Model, &point.InputTokens, &point.CachedTokens, &point.PromptPerSecond, &genValue, &draftTokens, &draftAccTokens); err != nil {
+		if err := rows.Scan(&point.Model, &point.SessionID, &point.InputTokens, &point.CachedTokens, &point.PromptPerSecond, &genValue, &draftTokens, &draftAccTokens); err != nil {
 			return fmt.Errorf("activity histogram row: %w", err)
 		}
 		if point.PromptPerSecond > 0 && !math.IsInf(point.PromptPerSecond, 0) && !math.IsNaN(point.PromptPerSecond) {
@@ -207,7 +206,7 @@ func (r *activityRepository) populateChartData(ctx context.Context, where string
 			gen = append(gen, genValue)
 			if point.InputTokens > 0 && !math.IsInf(genValue, 0) && !math.IsNaN(genValue) {
 				stats.GenerationPoints = append(stats.GenerationPoints, store.GenerationPoint{
-					Model: point.Model, InputTokens: point.InputTokens, TokensPerSecond: genValue,
+					Model: point.Model, SessionID: point.SessionID, InputTokens: point.InputTokens, TokensPerSecond: genValue,
 				})
 			}
 		}
@@ -215,7 +214,7 @@ func (r *activityRepository) populateChartData(ctx context.Context, where string
 			draft = append(draft, 100*float64(draftAccTokens)/float64(draftTokens))
 			if point.InputTokens > 0 {
 				stats.DraftPoints = append(stats.DraftPoints, store.DraftPoint{
-					Model: point.Model, InputTokens: point.InputTokens,
+					Model: point.Model, SessionID: point.SessionID, InputTokens: point.InputTokens,
 					DraftTokens: draftTokens, DraftAccTokens: draftAccTokens,
 				})
 			}
@@ -293,7 +292,13 @@ func activityWhere(filter store.ActivityFilter) (string, []any) {
 
 	if !filter.Start.IsZero() {
 		conditions = append(conditions, "ts_created >= ?")
-		args = append(args, filter.Start.Unix())
+		// Stored timestamps have second precision. The first matching second
+		// for a fractional lower bound is the following second.
+		start := filter.Start.Unix()
+		if filter.Start.Nanosecond() != 0 {
+			start++
+		}
+		args = append(args, start)
 	}
 	if !filter.End.IsZero() {
 		conditions = append(conditions, "ts_created <= ?")
